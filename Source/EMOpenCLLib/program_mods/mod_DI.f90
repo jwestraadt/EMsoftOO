@@ -187,6 +187,11 @@ integer(c_intptr_t),allocatable, target             :: device(:)
 integer(c_intptr_t),target                          :: context
 integer(c_intptr_t),target                          :: command_queue
 integer(c_intptr_t),target                          :: cl_expt,cl_dict
+integer(c_intptr_t),allocatable,target              :: cl_exptall(:)
+real(kind=sgl),allocatable,target                   :: exptram(:,:)
+integer(kind=irg)                                   :: exptmode, exptgpuMB, exptramMB, exptstat
+integer(kind=8)                                     :: exptMB
+character(fnlen)                                    :: exptenv
 character(len = 50000), target                      :: source
 integer(kind=irg), parameter                        :: source_length = 50000
 integer(kind=irg), target                           :: source_l
@@ -1227,6 +1232,53 @@ end if
 
 ! we will leave the itmpexpt file open, since we'll be reading from it again...
 
+! The pre-processed experimental patterns are needed again for every dictionary batch. Instead of
+! reading them from the temporary file each time, load them once: into device memory if they fit
+! (exptmode = 2), otherwise into RAM (exptmode = 1); only if neither is possible do we keep reading
+! from the file (exptmode = 0). The limits [Mb] can be changed with the environment variables
+! EMSOFT_EXPTGPU_MB and EMSOFT_EXPTRAM_MB; a value of 0 disables that option.
+exptmode = 0
+exptgpuMB = 2048
+exptramMB = 8192
+exptenv = ''
+call get_environment_variable('EMSOFT_EXPTGPU_MB', exptenv)
+if (len_trim(exptenv).gt.0) read (exptenv,*,iostat=exptstat) exptgpuMB
+exptenv = ''
+call get_environment_variable('EMSOFT_EXPTRAM_MB', exptenv)
+if (len_trim(exptenv).gt.0) read (exptenv,*,iostat=exptstat) exptramMB
+exptMB = ( int(cratioE,8) * size_in_bytes_expt ) / 1048576_8 + 1_8
+if (exptMB.le.int(exptgpuMB,8)) then
+  allocate(cl_exptall(cratioE))
+  do jj = 1,cratioE
+    expt = 0.0
+    do pp = 1,ppendE(jj)
+      read(itmpexpt,rec=(jj-1)*Ne+pp) tmpimageexpt
+      expt((pp-1)*correctsize+1:pp*correctsize) = tmpimageexpt
+    end do
+    cl_exptall(jj) = CL%create_buffer(CL_MEM_READ_WRITE, size_in_bytes_expt, 'cl_exptall')
+    call CL%write_buffer(cl_exptall(jj), C_LOC(expt(1)), size_in_bytes_expt, 'cl_exptall')
+  end do
+  exptmode = 2
+  io_int(1) = int(exptMB)
+  call Message%WriteValue(' Experimental patterns kept in device memory [Mb] : ', io_int, 1, "(I8)")
+else if (exptMB.le.int(exptramMB,8)) then
+  allocate(exptram(Ne*correctsize,cratioE), stat=exptstat)
+  if (exptstat.eq.0) then
+    exptram = 0.0
+    do jj = 1,cratioE
+      do pp = 1,ppendE(jj)
+        read(itmpexpt,rec=(jj-1)*Ne+pp) tmpimageexpt
+        exptram((pp-1)*correctsize+1:pp*correctsize,jj) = tmpimageexpt
+      end do
+    end do
+    exptmode = 1
+    io_int(1) = int(exptMB)
+    call Message%WriteValue(' Experimental patterns kept in RAM [Mb] : ', io_int, 1, "(I8)")
+  end if
+end if
+if (exptmode.eq.0) call Message%printMessage(' Experimental patterns will be read from the temporary file in every cycle')
+
+
 !=====================================================
 ! MAIN COMPUTATIONAL LOOP (finally...)
 !
@@ -1350,16 +1402,25 @@ dictionaryloop: do ii = 1,cratio+1
 
       experimentalloop: do jj = 1,cratioE
 
-        expt = 0.0
+        if (exptmode.eq.2) then
+! all experimental patterns are already in device memory
+          call InnerProdGPU(CL,cl_exptall(jj),cl_dict,Ne,Nd,correctsize,results,numd,DIFT%nml%devid,kernel,context,command_queue)
+        else
+          if (exptmode.eq.1) then
+            call CL%write_buffer(cl_expt, C_LOC(exptram(1,jj)), size_in_bytes_expt, 'cl_expt')
+          else
+            expt = 0.0
 
-        do pp = 1,ppendE(jj)   ! Ne or MODULO(totnumexpt,Ne)
-          read(itmpexpt,rec=(jj-1)*Ne+pp) tmpimageexpt
-          expt((pp-1)*correctsize+1:pp*correctsize) = tmpimageexpt
-        end do
+            do pp = 1,ppendE(jj)   ! Ne or MODULO(totnumexpt,Ne)
+              read(itmpexpt,rec=(jj-1)*Ne+pp) tmpimageexpt
+              expt((pp-1)*correctsize+1:pp*correctsize) = tmpimageexpt
+            end do
 
-        call CL%write_buffer(cl_expt, C_LOC(expt(1)), size_in_bytes_expt, 'cl_expt')
+            call CL%write_buffer(cl_expt, C_LOC(expt(1)), size_in_bytes_expt, 'cl_expt')
+          end if
 
-        call InnerProdGPU(CL,cl_expt,cl_dict,Ne,Nd,correctsize,results,numd,DIFT%nml%devid,kernel,context,command_queue)
+          call InnerProdGPU(CL,cl_expt,cl_dict,Ne,Nd,correctsize,results,numd,DIFT%nml%devid,kernel,context,command_queue)
+        end if
 
         dp =  maxval(results)
         if (dp.gt.mvres) mvres = dp
@@ -1651,6 +1712,13 @@ call CL%release_buffer(cl_dict)
 
 !-----
 call CL%release_buffer(cl_expt)
+if (allocated(cl_exptall)) then
+  do jj = 1,cratioE
+    call CL%release_buffer(cl_exptall(jj))
+  end do
+  deallocate(cl_exptall)
+end if
+if (allocated(exptram)) deallocate(exptram)
 
 if (cancelled.eqv..FALSE.) then
 
