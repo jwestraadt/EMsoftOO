@@ -47,14 +47,15 @@ if(EMsoftOO_ENABLE_HDF5_SUPPORT)
                       INCLUDE_DIRS ${EMsoftHDFLib_BINARY_DIR}
                       )
 
-  Add_EMsoftOO_Executable(TARGET EMDP
-                      SOURCES ${APP_DIR}/EMDP.f90 
-                      LINK_LIBRARIES ${EXE_LINK_LIBRARIES}
-                      TEMPLATE ${TMPLT_DIR}/EMDP.template 
-                      SOLUTION_FOLDER EMsoftOOPublic/TEM 
-                      INSTALL_PROGRAM TRUE
-                      INCLUDE_DIRS ${EMsoftHDFLib_BINARY_DIR}
-                      )
+  # EMDP.f90 and EMDP.template are referenced by upstream ca53cd0 but were never committed
+  # Add_EMsoftOO_Executable(TARGET EMDP
+  # SOURCES ${APP_DIR}/EMDP.f90 
+  # LINK_LIBRARIES ${EXE_LINK_LIBRARIES}
+  # TEMPLATE ${TMPLT_DIR}/EMDP.template 
+  # SOLUTION_FOLDER EMsoftOOPublic/TEM 
+  # INSTALL_PROGRAM TRUE
+  # INCLUDE_DIRS ${EMsoftHDFLib_BINARY_DIR}
+  # )
 
   Add_EMsoftOO_Executable(TARGET EMCBED
                       SOURCES ${APP_DIR}/EMCBED.f90 
