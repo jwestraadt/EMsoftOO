@@ -1906,6 +1906,7 @@ use mod_so3
 use mod_math
 use clfortran
 use mod_GPUsupport
+use mod_GPUpatterns
 use omp_lib
 use mod_OMPsupport
 use h5im
@@ -1953,6 +1954,12 @@ type(Timing_T)                                      :: timer
 type(IO_T)                                          :: Message
 type(GPU_T)                                      :: CL
 type(q_T)                                           :: quat, qqq
+character(fnlen)                                    :: gpusimenv
+logical                                             :: usegpusim
+type(GPUpatterns_T)                                 :: GPsim
+real(kind=sgl),allocatable                          :: gpuraw(:,:,:), gpuquats(:,:)
+real(kind=dbl)                                      :: gpuqd(4)
+integer(kind=irg)                                   :: gpunpat
 type(e_T)                                           :: eu, eee
 type(r_T)                                           :: ro
 type(Vendor_T)                                      :: VT
@@ -2415,6 +2422,17 @@ jpar(6) = MCDT%numEbins
 jpar(7) = numE
 jpar(8) = 0  ! not a Kossel pattern
 
+! with the environment variable EMSOFT_GPUSIM set to '1', the raw dictionary patterns are computed on
+! the GPU (EBSDsim.cl) and only the per-pattern post-processing remains on the CPU threads
+gpusimenv = ''
+call get_environment_variable('EMSOFT_GPUSIM', gpusimenv)
+usegpusim = (trim(gpusimenv).eq.'1')
+if (usegpusim) then
+  call GPsim%init(CL, EMsoft, mLPNH, mLPSH, accum_e_MC, EBSD%det%rgx, EBSD%det%rgy, EBSD%det%rgz, jpar(4), &
+                  jpar(2), jpar(3), jpar(7), Emin, Emax, Nd)
+  allocate(gpuraw(jpar(2),jpar(3),Nd), gpuquats(4,Nd))
+end if
+
 verbose = .FALSE.
 
 ! write (*,*) ' ppend ', ppend, FZcnt, Nd
@@ -2440,6 +2458,19 @@ dictionaryloop: do ii = 1,cratio+1
       io_int(1) = ii
       io_int(2) = cratio
       call Message%WriteValue(' Dictionaryloop index/total loops = ',io_int,2)
+    end if
+
+! GPU pattern simulation for this batch; done before the two sections start so that the
+! simulation kernel and the dot product kernel never use the device at the same time
+    if ( (usegpusim.eqv..TRUE.) .and. (ii.lt.cratio+1) ) then
+      gpunpat = minval( (/ ppend(ii), dinl%ROI(3)*dinl%ROI(4) /) )
+      do pp = 1,gpunpat
+        ro = r_T( rdinp = dble(FZarray(1:4,(ii-1)*Nd+pp)) )
+        quat = ro%rq()
+        gpuqd = quat%q_copyd()
+        gpuquats(1:4,pp) = sngl(gpuqd)
+      end do
+      call GPsim%simulate(CL, gpuquats, gpunpat, gpuraw)
     end if
 
     call OMP_SET_MAX_ACTIVE_LEVELS(2)
@@ -2580,8 +2611,17 @@ dictionaryloop: do ii = 1,cratio+1
          ro = r_T( rdinp = dble(FZarray(1:4,dindex)) )
          quat = ro%rq()
          qu = Quaternion_T( qd = quat%q_copyd() )
-         call EBSD%CalcEBSDPatternSingleFull(jpar,qu,accum_e_MC,mLPNH,mLPSH,EBSD%det%rgx,&
-                                             EBSD%det%rgy,EBSD%det%rgz,binned,Emin,Emax,mask,prefactor)
+         if (usegpusim.eqv..TRUE.) then
+! raw intensities from the GPU; apply the remaining steps of CalcEBSDPatternSingleFull
+           binned = gpuraw(:,:,pp)
+           mi = minval(binned)
+           if (mi.lt.0.0) binned = binned - mi
+           binned = sngl(prefactor) * binned
+           binned = binned * mask
+         else
+           call EBSD%CalcEBSDPatternSingleFull(jpar,qu,accum_e_MC,mLPNH,mLPSH,EBSD%det%rgx,&
+                                               EBSD%det%rgy,EBSD%det%rgz,binned,Emin,Emax,mask,prefactor)
+         end if
 
          if (DIFT%nml%scalingmode .eq. 'gam') then
            binned = binned**DIFT%nml%gammavalue
@@ -2640,6 +2680,11 @@ dictionaryloop: do ii = 1,cratio+1
 !$OMP END PARALLEL
 
 end do dictionaryloop
+
+if (usegpusim.eqv..TRUE.) then
+  call GPsim%release(CL)
+  deallocate(gpuraw, gpuquats)
+end if
 
 if (dinl%keeptmpfile.eq.'n') then
     close(itmpexpt,status='delete')
