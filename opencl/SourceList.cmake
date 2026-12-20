@@ -7,6 +7,7 @@ set(APP_DIR ${EMsoftOO_SOURCE_DIR}/opencl)
 # Aggregate all the OpenCL files that are needed
 set(EMSoft_CL_SRCS
   ${APP_DIR}/DictIndx.cl
+  ${APP_DIR}/DictTopK.cl
   ${APP_DIR}/EMMC.cl
   ${APP_DIR}/EMMCfoil.cl
   ${APP_DIR}/EMMCxyz.cl
