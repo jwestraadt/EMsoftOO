@@ -193,6 +193,12 @@ real(kind=sgl),allocatable,target                   :: exptram(:,:)
 integer(kind=irg)                                   :: exptmode, exptgpuMB, exptramMB, exptstat
 integer(kind=8)                                     :: exptMB
 character(fnlen)                                    :: exptenv
+integer(c_intptr_t),target                          :: cl_tkres, cl_tkthr, cl_tkval, cl_tkidx, cl_tkcnt, cl_tkmax, &
+                                                       kerneltopk, progtopk
+real(kind=sgl),allocatable,target                   :: tkthr(:), tkval(:), tkmax(:)
+integer(kind=irg),allocatable,target                :: tkidx(:), tkcnt(:)
+integer(kind=irg)                                   :: ntk, ltk
+logical                                             :: gputopk
 character(len = 50000), target                      :: source
 integer(kind=irg), parameter                        :: source_length = 50000
 integer(kind=irg), target                           :: source_l
@@ -1243,6 +1249,31 @@ end if
 ! (exptmode = 2), otherwise into RAM (exptmode = 1); only if neither is possible do we keep reading
 ! from the file (exptmode = 0). The limits [Mb] can be changed with the environment variables
 ! EMSOFT_EXPTGPU_MB and EMSOFT_EXPTRAM_MB; a value of 0 disables that option.
+! optional selection of the top nnk dot products on the GPU (OpenCL backend only; switched on
+! with the environment variable EMSOFT_GPUTOPK=1). The InnerProd output then stays in device
+! memory; a second kernel returns, for each experimental pattern, only the dot products that
+! exceed the smallest value on that pattern's sorted list, so that neither the full Ne x Nd
+! array has to be read back nor a full sort of Nd values is needed on the CPU.
+gputopk = .FALSE.
+exptenv = ''
+call get_environment_variable('EMSOFT_GPUTOPK', exptenv)
+if ((trim(exptenv).eq.'1').and.(Ne.eq.Nd)) gputopk = .TRUE.
+if (gputopk.eqv..TRUE.) then
+  sourcefile = 'DictTopK.cl'
+  call CL%read_source_file(EMsoft, sourcefile, csource, slength)
+  progtopk = CL%build_program(csource, slength)
+  kerneltopk = CL%get_kernel(progtopk, 'TopK')
+  call CL%release_program(progtopk)
+  allocate(tkthr(Ne), tkmax(Ne), tkcnt(Ne), tkval(Ne*nnk), tkidx(Ne*nnk))
+  cl_tkres = CL%create_buffer(CL_MEM_READ_WRITE, int(Ne,8)*int(Nd,8)*4_8, 'cl_tkres')
+  cl_tkthr = CL%create_buffer(CL_MEM_READ_WRITE, int(Ne,8)*4_8, 'cl_tkthr')
+  cl_tkmax = CL%create_buffer(CL_MEM_READ_WRITE, int(Ne,8)*4_8, 'cl_tkmax')
+  cl_tkcnt = CL%create_buffer(CL_MEM_READ_WRITE, int(Ne,8)*4_8, 'cl_tkcnt')
+  cl_tkval = CL%create_buffer(CL_MEM_READ_WRITE, int(Ne,8)*int(nnk,8)*4_8, 'cl_tkval')
+  cl_tkidx = CL%create_buffer(CL_MEM_READ_WRITE, int(Ne,8)*int(nnk,8)*4_8, 'cl_tkidx')
+  call Message%printMessage(' The top dot products will be selected on the GPU (EMSOFT_GPUTOPK=1)')
+end if
+
 exptmode = 0
 exptgpuMB = 2048
 exptramMB = 8192
@@ -1442,9 +1473,22 @@ dictionaryloop: do ii = 1,cratio+1
 
       experimentalloop: do jj = 1,cratioE
 
+        if (gputopk.eqv..TRUE.) then
+! thresholds: the smallest value on each pattern's sorted list; nothing passes for the padding
+          tkthr = 3.0
+          do ltk = 1,ppendE(jj)
+            tkthr(ltk) = minsortarr((jj-1)*Ne+ltk)
+          end do
+        end if
+
         if (exptmode.eq.2) then
 ! all experimental patterns are already in device memory
-          call InnerProdGPU(CL,cl_exptall(jj),cl_dict,Ne,Nd,correctsize,results,numd,DIFT%nml%devid,kernel,context,command_queue)
+          if (gputopk.eqv..TRUE.) then
+            call InnerProdGPUtopk(CL,cl_exptall(jj),cl_dict,cl_tkres,cl_tkthr,cl_tkval,cl_tkidx,cl_tkcnt,cl_tkmax, &
+                                  Ne,Nd,correctsize,nnk,tkthr,tkval,tkidx,tkcnt,tkmax,kernel,kerneltopk)
+          else
+            call InnerProdGPU(CL,cl_exptall(jj),cl_dict,Ne,Nd,correctsize,results,numd,DIFT%nml%devid,kernel,context,command_queue)
+          end if
         else
           if (exptmode.eq.1) then
             call CL%write_buffer(cl_expt, C_LOC(exptram(1,jj)), size_in_bytes_expt, 'cl_expt')
@@ -1459,12 +1503,48 @@ dictionaryloop: do ii = 1,cratio+1
             call CL%write_buffer(cl_expt, C_LOC(expt(1)), size_in_bytes_expt, 'cl_expt')
           end if
 
-          call InnerProdGPU(CL,cl_expt,cl_dict,Ne,Nd,correctsize,results,numd,DIFT%nml%devid,kernel,context,command_queue)
+          if (gputopk.eqv..TRUE.) then
+            call InnerProdGPUtopk(CL,cl_expt,cl_dict,cl_tkres,cl_tkthr,cl_tkval,cl_tkidx,cl_tkcnt,cl_tkmax, &
+                                  Ne,Nd,correctsize,nnk,tkthr,tkval,tkidx,tkcnt,tkmax,kernel,kerneltopk)
+          else
+            call InnerProdGPU(CL,cl_expt,cl_dict,Ne,Nd,correctsize,results,numd,DIFT%nml%devid,kernel,context,command_queue)
+          end if
         end if
 
-        dp =  maxval(results)
+        if (gputopk.eqv..TRUE.) then
+          dp = maxval(tkmax)
+        else
+          dp = maxval(results)
+        end if
         if (dp.gt.mvres) mvres = dp
 
+        if (gputopk.eqv..TRUE.) then
+! the GPU returned, sorted, the tkcnt(qq) values that exceed the threshold; merge them into the
+! sorted list in the same way as below
+!$OMP PARALLEL DO DEFAULT(SHARED) PRIVATE(qq,jjj,ntk,ltk) SCHEDULE(STATIC)
+          do qq = 1,ppendE(jj)
+            jjj = (jj-1)*Ne+qq
+            maxsortarr(jjj) = tkmax(qq)
+            ntk = tkcnt(qq)
+            if (ntk.gt.0) then
+              do ltk = 1,ntk
+                resulttmp(nnk+ltk,jjj) = tkval((qq-1)*nnk+ltk)
+                indextmp(nnk+ltk,jjj) = indexlist((iii-1)*Nd+tkidx((qq-1)*nnk+ltk)+1)
+              end do
+              do ltk = ntk+1,nnk
+                resulttmp(nnk+ltk,jjj) = -2.0
+                indextmp(nnk+ltk,jjj) = 0
+              end do
+
+              call SSORT(resulttmp(:,jjj),indextmp(:,jjj),2*nnk,-2)
+
+              resultmain(1:nnk,jjj) = resulttmp(1:nnk,jjj)
+              indexmain(1:nnk,jjj) = indextmp(1:nnk,jjj)
+              minsortarr(jjj) = resulttmp(nnk,jjj)
+            end if
+          end do
+!$OMP END PARALLEL DO
+        else
 ! this might be simplified later for the remainder of the patterns
 ! we only resort if the largest new dot product value is larger than the smallest 
 ! value on the already sorted list [suggested by D. Rowenhorst]
@@ -1488,6 +1568,7 @@ dictionaryloop: do ii = 1,cratio+1
             end if 
         end do
 !$OMP END PARALLEL DO 
+        end if
 
 ! handle the callback routines if requested
         if (Clinked.eqv..TRUE.) then
@@ -1766,6 +1847,16 @@ call CL%release_buffer(cl_dict)
 
 !-----
 call CL%release_buffer(cl_expt)
+if (gputopk.eqv..TRUE.) then
+  call CL%release_buffer(cl_tkres)
+  call CL%release_buffer(cl_tkthr)
+  call CL%release_buffer(cl_tkmax)
+  call CL%release_buffer(cl_tkcnt)
+  call CL%release_buffer(cl_tkval)
+  call CL%release_buffer(cl_tkidx)
+  call CL%release_kernel(kerneltopk)
+  deallocate(tkthr, tkmax, tkcnt, tkval, tkidx)
+end if
 if (allocated(cl_exptall)) then
   do jj = 1,cratioE
     call CL%release_buffer(cl_exptall(jj))
@@ -4854,6 +4945,89 @@ call CL%release_buffer(cl_result)
 
 ! ---
 end subroutine InnerProdGPU
+
+!--------------------------------------------------------------------------
+recursive subroutine InnerProdGPUtopk(CL,cl_expt,cl_dict,cl_result,cl_thr,cl_topval,cl_topidx,cl_cnt,cl_max, &
+                                      Ne,Nd,correctsize,nnk,thr,topval,topidx,cnt,maxv,kernel,kerneltopk)
+!DEC$ ATTRIBUTES DLLEXPORT :: InnerProdGPUtopk
+  !! date: 12/20/26
+  !!
+  !! dot products of Ne experimental with Nd dictionary patterns (InnerProd kernel), followed
+  !! by a selection on the device (TopK kernel): for each experimental pattern only the (at
+  !! most nnk) dot products larger than thr are returned, sorted from large to small, with
+  !! their 0-based position in the dictionary batch, plus the batch maximum. The full
+  !! Ne x Nd array stays in device memory. All buffers are created by the calling program.
+
+use clfortran
+use mod_GPUsupport
+use ISO_C_BINDING
+use mod_io
+
+IMPLICIT NONE
+
+type(GPU_T),INTENT(INOUT)                        :: CL
+integer(c_intptr_t),target,INTENT(INOUT)            :: cl_expt
+integer(c_intptr_t),target,INTENT(INOUT)            :: cl_dict
+integer(c_intptr_t),target,INTENT(INOUT)            :: cl_result
+integer(c_intptr_t),target,INTENT(INOUT)            :: cl_thr
+integer(c_intptr_t),target,INTENT(INOUT)            :: cl_topval
+integer(c_intptr_t),target,INTENT(INOUT)            :: cl_topidx
+integer(c_intptr_t),target,INTENT(INOUT)            :: cl_cnt
+integer(c_intptr_t),target,INTENT(INOUT)            :: cl_max
+integer(kind=4),INTENT(IN)                          :: Ne
+integer(kind=4),INTENT(IN)                          :: Nd
+integer(kind=4),INTENT(IN)                          :: correctsize
+integer(kind=4),INTENT(IN)                          :: nnk
+real(kind=4),INTENT(IN),target                      :: thr(Ne)
+real(kind=4),INTENT(OUT),target                     :: topval(Ne*nnk)
+integer(kind=4),INTENT(OUT),target                  :: topidx(Ne*nnk)
+integer(kind=4),INTENT(OUT),target                  :: cnt(Ne)
+real(kind=4),INTENT(OUT),target                     :: maxv(Ne)
+integer(c_intptr_t),target,INTENT(INOUT)            :: kernel
+integer(c_intptr_t),target,INTENT(INOUT)            :: kerneltopk
+
+integer(kind=8),target                              :: globalsize(2),localsize(2),globalsize1(1)
+integer(kind=4),target                              :: Wexp,Wdict,stride,Ndl,Kl
+
+Wexp = correctsize
+Wdict = Nd
+localsize = (/16,16/)
+globalsize = (/Ne,Nd/)
+
+! dot products; the result stays in device memory
+call CL%set_kernel_arg(kernel, 0, sizeof(cl_expt),   C_LOC(cl_expt),   'cl_expt')
+call CL%set_kernel_arg(kernel, 1, sizeof(cl_dict),   C_LOC(cl_dict),   'cl_dict')
+call CL%set_kernel_arg(kernel, 2, sizeof(Wexp),      C_LOC(Wexp),      'Wexp')
+call CL%set_kernel_arg(kernel, 3, sizeof(Wdict),     C_LOC(Wdict),     'Wdict')
+call CL%set_kernel_arg(kernel, 4, sizeof(cl_result), C_LOC(cl_result), 'cl_result')
+call CL%enqueue_kernel(kernel, globalsize, 'InnerProd', localsize)
+
+! selection; the InnerProd kernel stores the dot product of experimental pattern e with
+! dictionary pattern d at position e*Ne+d (the calling program makes sure that Ne equals Nd)
+stride = Ne
+Ndl = Nd
+Kl = nnk
+globalsize1 = (/ Ne /)
+call CL%write_buffer(cl_thr, C_LOC(thr(1)), int(Ne,8)*4_8, 'cl_thr')
+call CL%set_kernel_arg(kerneltopk, 0, sizeof(cl_result), C_LOC(cl_result), 'cl_result')
+call CL%set_kernel_arg(kerneltopk, 1, sizeof(cl_thr),    C_LOC(cl_thr),    'cl_thr')
+call CL%set_kernel_arg(kerneltopk, 2, sizeof(stride),    C_LOC(stride),    'stride')
+call CL%set_kernel_arg(kerneltopk, 3, sizeof(Ndl),       C_LOC(Ndl),       'Nd')
+call CL%set_kernel_arg(kerneltopk, 4, sizeof(Kl),        C_LOC(Kl),        'K')
+call CL%set_kernel_arg(kerneltopk, 5, sizeof(cl_topval), C_LOC(cl_topval), 'cl_topval')
+call CL%set_kernel_arg(kerneltopk, 6, sizeof(cl_topidx), C_LOC(cl_topidx), 'cl_topidx')
+call CL%set_kernel_arg(kerneltopk, 7, sizeof(cl_cnt),    C_LOC(cl_cnt),    'cl_cnt')
+call CL%set_kernel_arg(kerneltopk, 8, sizeof(cl_max),    C_LOC(cl_max),    'cl_max')
+call CL%enqueue_kernel(kerneltopk, globalsize1, 'TopK')
+
+call CL%finish()
+
+call CL%read_buffer(cl_cnt,    C_LOC(cnt(1)),    int(Ne,8)*4_8, 'cl_cnt')
+call CL%read_buffer(cl_max,    C_LOC(maxv(1)),   int(Ne,8)*4_8, 'cl_max')
+call CL%read_buffer(cl_topval, C_LOC(topval(1)), int(Ne,8)*int(nnk,8)*4_8, 'cl_topval')
+call CL%read_buffer(cl_topidx, C_LOC(topidx(1)), int(Ne,8)*int(nnk,8)*4_8, 'cl_topidx')
+
+end subroutine InnerProdGPUtopk
 !--------------------------------------------------------------------------
 
 
