@@ -35,6 +35,7 @@ set(EMOpenCLLib_SRCS
   ${EMOpenCLLib_GPU_BACKEND_SRCS}
   # ${EMOpenCLLib_SOURCE_DIR}/Indexingmod.f90
 
+  ${EMOpenCLLib_SOURCE_DIR}/mod_GPUpatterns.f90
   ${EMOpenCLLib_SOURCE_DIR}/program_mods/mod_MCOpenCL.f90
   ${EMOpenCLLib_SOURCE_DIR}/program_mods/mod_EBSDFull.f90
   ${EMOpenCLLib_SOURCE_DIR}/program_mods/mod_SEMCLwrappers.f90

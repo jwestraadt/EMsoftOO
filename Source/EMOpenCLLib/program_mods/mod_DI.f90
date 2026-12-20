@@ -82,6 +82,7 @@ use mod_so3
 use mod_math
 use clfortran
 use mod_GPUsupport
+use mod_GPUpatterns
 use omp_lib
 use mod_OMPsupport
 use h5im
@@ -197,6 +198,7 @@ integer(c_intptr_t),target                          :: prog
 integer(c_intptr_t),target                          :: kernel
 integer(c_size_t)                                   :: cnum
 character(9),target                                 :: kernelname
+character(fnlen)                                    :: gpusimenv
 character(10, KIND=c_char),target                   :: ckernelname
 
 integer(kind=irg)                                   :: num,ierr,irec,istat, jpar(8), SGnum, nlines
@@ -1274,6 +1276,7 @@ jpar(4) = mpnl%npx
 jpar(5) = npy
 jpar(6) = MCDT%numEbins
 jpar(7) = numE
+jpar(8) = 0  ! not a Kossel pattern
 
 ! do we need to allocate arrays for the cproc callback routine ?
 if (Clinked.eqv..TRUE.) then
@@ -1293,6 +1296,17 @@ end if
 ! call mem%allocated_memory_use( expl = 'just before dictionaryloop ')
 
 verbose = .FALSE.
+
+! GPU pattern simulation self-test: with the environment variable EMSOFT_GPUSIM set to 'test',
+! compare the EBSDpattern kernel against CalcEBSDPatternSingleFull for the first batch of
+! dictionary orientations, report the timings, and stop
+gpusimenv = ''
+call get_environment_variable('EMSOFT_GPUSIM', gpusimenv)
+if ( (trim(gpusimenv).eq.'test') .and. (trim(dinl%indexingmode).eq.'dynamic') .and. (isECP.eqv..FALSE.) ) then
+  call GPUpatterns_selftest(CL, EMsoft, EBSD, jpar, FZarray, FZcnt, accum_e_MC, mLPNH, mLPSH, Emin, Emax, &
+                            mask, prefactor, Nd, dinl%nthreads)
+  stop ' GPU pattern simulation self-test completed'
+end if
 
 dictionaryloop: do ii = 1,cratio+1
     results = 0.0
@@ -2359,6 +2373,7 @@ jpar(4) = mpnl%npx
 jpar(5) = npy
 jpar(6) = MCDT%numEbins
 jpar(7) = numE
+jpar(8) = 0  ! not a Kossel pattern
 
 verbose = .FALSE.
 
