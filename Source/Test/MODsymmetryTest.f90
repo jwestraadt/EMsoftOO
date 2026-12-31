@@ -67,6 +67,8 @@ real(kind=dbl), parameter       :: epsd = 1.0D-12
 integer(kind=sgl),allocatable   :: itmp(:,:)
 real(kind=dbl),allocatable      :: ctmp(:,:)
 real(kind=sgl)                  :: s(3)
+logical                         :: found
+integer(kind=irg)               :: isg, j
 
 !===================================================
 ! set the reference values (verified with Mathematica scripts)
@@ -314,6 +316,25 @@ if (diffd.gt.epsd) then
   write (*,"('space group CalcOrbit test failed ')")
   return
 end if
+
+! the point group operators of every space group must be in the same setting as
+! the space group, i.e., each one must be the rotational part of a space group operator
+do isg=1,230
+  SG2 = SpaceGroup_T( SGnumber = isg, setting = 1 )
+  SGdata = SG2%getSpaceGroupDataMatrices()
+  SGdirec = SG2%getSpaceGroupPGdirecMatrices()
+  do i=1,SG2%getSpaceGroupNUMpt()
+    found = .FALSE.
+    do j=1,size(SGdata,1)
+      if (sum(abs( SGdirec(i,:,:) - SGdata(j,1:3,1:3) )).lt.epsd) found = .TRUE.
+    end do
+    if (found.eqv..FALSE.) then
+      res = 28
+      write (*,"('point group operator not in space group ',I3)") isg
+      return
+    end if
+  end do
+end do
 
 
 

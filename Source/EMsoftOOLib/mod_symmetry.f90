@@ -2883,11 +2883,11 @@ if (self%trigonal.eqv..TRUE.) then ! yes, it is
 
 ! point group 3m
   if ((sg.eq.156).or.(sg.eq.158)) stnum = 14
-  if ((sg.eq.157).or.(sg.eq.159)) stnum = 14
+  if ((sg.eq.157).or.(sg.eq.159)) stnum = 15
   if ((sg.eq.160).or.(sg.eq.161)) stnum = 14
 
 ! point group bar3m
-  if ((sg.eq.162).or.(sg.eq.163)) stnum = 16
+  if ((sg.eq.162).or.(sg.eq.163)) stnum = 17
   if ((sg.eq.164).or.(sg.eq.165)) stnum = 16
   if ((sg.eq.166).or.(sg.eq.167)) stnum = 16
 else
@@ -2900,7 +2900,7 @@ else
     end if
   end if
   if (pgnum.eq.26) then
-    if ((sg.eq.187).or.(sg.eq.188).or.(sg.eq.189).or.(sg.eq.190)) then
+    if ((sg.eq.187).or.(sg.eq.188)) then
       stnum = 16
     else
       stnum = 17
@@ -4102,7 +4102,7 @@ real(kind=dbl),INTENT(IN)         :: rmt(3,3)
 type(IO_T)                        :: Message 
 
 integer(kind=irg)                 :: i,j,k,nsym,k1,k2,l1,l2,mnum       ! loop counters (mostly)
-integer(kind=irg)                 :: Rnums(7) = (/143, 157, 159, 164, 165, 166, 167 /)
+integer(kind=irg),parameter       :: PG2set(9) = (/ 149, 151, 153, 157, 159, 162, 163, 189, 190 /)
 real(kind=dbl)                    :: q,sm,R(3,3),RT(3,3),sr2              ! auxiliary variables.
 
 ! create the space group generator matrices
@@ -4121,20 +4121,17 @@ if ( (SGnumber.ge.115).and.(SGnumber.le.120) ) then
   end do 
 end if 
 
-! next the rhombohedral cases; 
-! THIS IS INCORRECT BECAUSE IT GENERATES MATRICES THAT HAVE ENTRIES OTHER THAN 0, +1, -1 ...
-! if (minval(abs(Rnums-SGnumber)).eq.0) then 
-!   sr2 = sqrt(3.D0)*0.5D0
-!   R = reshape( (/ sr2, 0.5D0, 0.D0,  -0.5D0, sr2, 0.D0, 0.D0, 0.D0, 1.D0 /), (/3,3/) )
-!   do k=1, nsym
-!     self%c(:,:) = self%direc(k,:,:)
-!     write (*,*) k 
-!     write (*,*) self%c
-!     self%c = matmul( transpose(R), matmul(self%c, R) )
-!     self%direc(k,:,:) = self%c(:,:)
-!     write (*,*) self%c
-!   end do 
-! end if 
+! next the trigonal and hexagonal point groups with two settings: SYM_PGGL generates 321, 3m1, -3m1, and -6m2;
+! the space groups below have 312, 31m, -31m, and -62m, in which the two-fold axes and mirror planes are rotated
+! by 30 degrees around the c-axis.  On the hexagonal axes this is a sign change of the generators that
+! exchange the a and b axes, so that all matrix entries remain 0, +1, or -1.
+if (minval(abs(PG2set-SGnumber)).eq.0) then
+  do k=1, nsym
+    if ((self%direc(k,1,1).eq.0.D0).and.(self%direc(k,1,2).eq.self%direc(k,2,1))) then
+      self%direc(k,1:2,1:2) = -self%direc(k,1:2,1:2)
+    end if
+  end do
+end if
 
 ! generate new elements from the squares of the generators
 do k=1,self%GENnum
