@@ -1,0 +1,60 @@
+name: Linux compile check
+
+# Compiles the code of the branch that triggered the run, inside the published
+# EMsoftOO_SDK image. Needs no secrets and uploads nothing. (The Dockerfile used
+# by ubuntu.yml clones EMsoft-org/EMsoftOO, so it does not build the branch.)
+
+on:
+  push:
+    branches:
+      - ci/nlpar-roi
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: linux-compile-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  compile:
+    name: Build EMsoftOO (Linux, gfortran)
+    runs-on: ubuntu-latest
+    timeout-minutes: 120
+    container:
+      image: marcdegraef/emsoftoo_sdk:buildx-latest
+      options: --user root
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - name: Checkout EMsoftOO (the branch that triggered this run)
+        uses: actions/checkout@v4
+        with:
+          path: EMsoftOO
+
+      - name: Checkout EMsoftData
+        uses: actions/checkout@v4
+        with:
+          repository: EMsoft-org/EMsoftData
+          path: EMsoftData
+
+      - name: Configure
+        run: |
+          set -euxo pipefail
+          gfortran --version
+          df -h .
+          mkdir -p EMsoftOOBuild/Release
+          cd EMsoftOOBuild/Release
+          cmake -G Ninja -DCMAKE_BUILD_TYPE=Release \
+            -DEMsoftOO_SDK=/opt/EMsoftOO_SDK -DBUILD_SHARED_LIBS=OFF \
+            ../../EMsoftOO
+
+      - name: Build
+        run: cmake --build EMsoftOOBuild/Release --parallel
+
+      - name: Check that the programs using NLPAR were built
+        run: |
+          set -euxo pipefail
+          ls -l EMsoftOOBuild/Release/Bin/EMDI EMsoftOOBuild/Release/Bin/EMgetADP

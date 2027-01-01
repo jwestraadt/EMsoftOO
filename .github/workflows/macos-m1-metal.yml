@@ -14,6 +14,7 @@ on:
   push:
     branches:
       - develop
+      - ci/nlpar-roi
   pull_request:
     branches:
       - develop
@@ -27,8 +28,8 @@ concurrency:
 jobs:
   build-test-metal:
     name: Build SDK + EMsoftOO, verify Metal (macOS M1)
-    # macos-14 is GitHub's Apple Silicon (M1) image. (macos-13 is Intel.)
-    runs-on: macos-14
+    # macos-15 is a GitHub Apple Silicon (M1) image. (macos-15-intel is Intel.)
+    runs-on: macos-15
     timeout-minutes: 150
 
     env:
@@ -101,7 +102,7 @@ jobs:
         uses: actions/cache@v4
         with:
           path: ${{ env.EMSOFTOO_SDK }}
-          key: emsoftoo-sdk-macos14-${{ steps.sb.outputs.sha }}-v1
+          key: emsoftoo-sdk-macos15-${{ steps.sb.outputs.sha }}-v1
 
       - name: Build EMsoftOO_SDK (EMsoftSuperbuild, developOO)
         id: build-sdk
